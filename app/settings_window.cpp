@@ -173,6 +173,34 @@ bool rowSlider(const char* id, const char* name, const char* key, T& v, T lo, T 
     return c;
 }
 
+// A value with - and + buttons, for exact steps on a touch screen. Holding a
+// button repeats.
+bool rowStepper(const char* id, const char* name, float& v, float lo, float hi, float step, const char* fmt) {
+    ImGui::PushID(id);
+    const float y = rowStart(name, nullptr, false);
+    const float by = y + (kRowH - 32) * 0.5f, bw = pillWidth("+");
+    char value[32];
+    std::snprintf(value, sizeof value, fmt, v);
+    const float valueW = 64;
+    const float plusX = right() - bw, minusX = plusX - 8 - valueW - 8 - bw;
+    bool c = false;
+    ImGui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
+    if (pillButton("##minus", "-", ImVec2(minusX, by), false)) {
+        v = std::max(lo, std::round((v - step) / step) * step);
+        c = true;
+    }
+    if (pillButton("##plus", "+", ImVec2(plusX, by), false)) {
+        v = std::min(hi, std::round((v + step) / step) * step);
+        c = true;
+    }
+    ImGui::PopItemFlag();
+    const ImVec2 vs = textSize(F->body, value);
+    text(F->body, ImVec2(plusX - 8 - valueW * 0.5f - vs.x * 0.5f, y + (kRowH - F->body->FontSize) * 0.5f - 1), kNavy, value);
+    rowEnd(y);
+    ImGui::PopID();
+    return c;
+}
+
 // A color chip; click opens a picker.
 bool swatch(const char* id, const char* name, idisp::Rgba& c, bool alpha, ImVec2 p) {
     ImGui::PushID(id);
@@ -802,9 +830,16 @@ SettingsUiResult SettingsWindow::frame(Settings& s, idisp::Profile& /*profile*/,
         note(fmt("Lights when the game value is %.3f\xE2\x80\x93%.3f from centre, after the %.3f per-axis deadzone. "
                  "Glow colors are in Display studio.", s.gameRingMin, s.gameRingMax, s.gameDeadzone));
         if (disclosure("adv", "Advanced: deadzone and ring", openAdvanced_)) {
-            changed |= rowSlider("gdz", "Per-axis deadzone (measured)", nullptr, s.gameDeadzone, 0.0f, 0.5f, "%.3f");
-            changed |= rowSlider("rmin", "Ring: min distance", nullptr, s.gameRingMin, 0.0f, 0.5f, "%.3f");
-            changed |= rowSlider("rmax", "Ring: max distance", nullptr, s.gameRingMax, 0.0f, 0.5f, "%.3f");
+            if (embedded_) {  // touch: exact steps instead of sliders
+                changed |= rowStepper("gdz", "Per-axis deadzone", s.gameDeadzone, 0.0f, 0.5f, 0.001f, "%.3f");
+                changed |= rowStepper("rmin", "Ring: min distance", s.gameRingMin, 0.0f, 0.5f, 0.001f, "%.3f");
+                changed |= rowStepper("rmax", "Ring: max distance", s.gameRingMax, 0.0f, 0.5f, 0.001f, "%.3f");
+                note("Turn on \"Show stick measurements\": its last line shows which stick positions light with these values.");
+            } else {
+                changed |= rowSlider("gdz", "Per-axis deadzone (measured)", nullptr, s.gameDeadzone, 0.0f, 0.5f, "%.3f");
+                changed |= rowSlider("rmin", "Ring: min distance", nullptr, s.gameRingMin, 0.0f, 0.5f, "%.3f");
+                changed |= rowSlider("rmax", "Ring: max distance", nullptr, s.gameRingMax, 0.0f, 0.5f, "%.3f");
+            }
             note("Measured in the game's own values, after the deadzone. Defaults: 0.265, 0.030, 0.077.");
         }
     }

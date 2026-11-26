@@ -444,8 +444,18 @@ struct App {
     }
 
     // One complete controller report (or a d-pad change in d-pad mode).
+    // PC: v4.43's arithmetic on XInput-style values. Android: the pad's own
+    // bytes, centred on 128 (see toUnitsFromBytes).
+    static StickUnits padUnits(RawStick raw) {
+#ifdef __ANDROID__
+        return toUnitsFromBytes(raw);
+#else
+        return toUnitsLegacy(raw);
+#endif
+    }
+
     void onReport(uint64_t t, RawStick raw) {
-        StickUnits u = toUnitsLegacy(raw);
+        StickUnits u = padUnits(raw);
         if (settings.dpadMovesStick) u = applyDpad(u, held[kUp], held[kDown], held[kLeft], held[kRight]);
         units = u;
         padRaw = raw;
@@ -456,7 +466,7 @@ struct App {
     // The right stick: the same ring rule on its pad value (the game only
     // checks the left stick; this light is for custom layouts).
     void onReportR(uint64_t t, RawStick raw) {
-        unitsR = toUnitsLegacy(raw);
+        unitsR = padUnits(raw);
         monitorR.onSample(t, padInGame(unitsR));
     }
 
@@ -509,36 +519,46 @@ struct App {
                                  (SDL_GetTicks() % 12000) * 360.0 / 12000.0, nullptr, SDL_FLIP_NONE);
     }
 
-    // Large live numbers for measuring where the game reacts. The "byte" is the
-    // controller's own 0-255 value (what a PS4/PS5 pad sends; 128 is centre),
-    // worked back from SDL's value, which on Android is (byte - 127.5) / 127.5.
+    // Large live numbers for measuring where the game reacts. "byte" is the
+    // controller's own 0-255 value (what a PS4/PS5 pad sends; 128 is centre);
+    // "u" is stick units, as M-speed is checked. The last line is where the
+    // light comes on pushing straight along one axis, in bytes from centre.
     void drawMeasureReadout(bool lit) {
         SDL_SetRenderTarget(renderer, nullptr);
         SDL_SetRenderViewport(renderer, nullptr);
         int w = 0, h = 0;
         SDL_GetWindowSizeInPixels(window, &w, &h);
-        const double vx = padRaw.x / 32767.0, vy = -padRaw.y / 32767.0;  // right and up positive
-        const int bx = (int)std::lround(padRaw.x / 32767.0 * 127.5 + 127.5);
-        const int by = (int)std::lround(padRaw.y / 32767.0 * 127.5 + 127.5);
         const StickUnits g = padInGame(units);
-        char lines[5][64];
-        std::snprintf(lines[0], sizeof lines[0], "X  byte %3d   %+.3f", bx, vx);
-        std::snprintf(lines[1], sizeof lines[1], "Y  byte %3d   %+.3f", by, vy);
-        std::snprintf(lines[2], sizeof lines[2], "dist %.3f   game %.3f", std::hypot(vx, vy), std::hypot(g.x, g.y) / 128.0);
+        // Bytes from centre, along one axis, that the current settings light.
+        int first = -1, last = -1;
+        const double d = settings.gameDeadzone, rmin = std::min(settings.gameRingMin, settings.gameRingMax),
+                     rmax = std::max(settings.gameRingMin, settings.gameRingMax);
+        for (int k = 1; k <= 127; ++k) {
+            const double gv = gameFromPad(k / 128.0, d);
+            if (gv >= rmin && gv <= rmax) {
+                if (first < 0) first = k;
+                last = k;
+            }
+        }
+        char lines[6][64];
+        std::snprintf(lines[0], sizeof lines[0], "X  byte %3d   u %+6.1f", sdlAxisToByte(padRaw.x), units.x);
+        std::snprintf(lines[1], sizeof lines[1], "Y  byte %3d   u %+6.1f", sdlAxisToByte(padRaw.y), units.y);
+        std::snprintf(lines[2], sizeof lines[2], "game distance %.3f", std::hypot(g.x, g.y) / 128.0);
         std::snprintf(lines[3], sizeof lines[3], "M (predicted): %s", lit ? "LIT" : "off");
-        std::snprintf(lines[4], sizeof lines[4], "dz %.3f  ring %.3f-%.3f", settings.gameDeadzone,
-                      std::min(settings.gameRingMin, settings.gameRingMax), std::max(settings.gameRingMin, settings.gameRingMax));
-        const int cols = 28;
-        const float scale = std::max(1.0f, std::floor(std::min(w * 0.5f / (cols * 8), h * 0.45f / (5 * 12))));
+        std::snprintf(lines[4], sizeof lines[4], "dz %.3f  ring %.3f-%.3f", d, rmin, rmax);
+        if (first < 0) std::snprintf(lines[5], sizeof lines[5], "lights on axis: never");
+        else std::snprintf(lines[5], sizeof lines[5], "lights on axis: %d-%d from 128", first, last);
+        const int cols = 28, rows = 6;
+        const float scale = std::max(1.0f, std::floor(std::min(w * 0.5f / (cols * 8), h * 0.5f / (rows * 12))));
         SDL_SetRenderScale(renderer, 1, 1);
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 190);
-        const SDL_FRect box{ 0, 0, (cols * 8 + 8) * scale, (5 * 12 + 6) * scale };
+        const SDL_FRect box{ 0, 0, (cols * 8 + 8) * scale, (rows * 12 + 6) * scale };
         SDL_RenderFillRect(renderer, &box);
         SDL_SetRenderScale(renderer, scale, scale);
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < rows; ++i) {
             if (i == 3 && lit) SDL_SetRenderDrawColor(renderer, 255, 80, 60, 255);
-            else if (i == 4) SDL_SetRenderDrawColor(renderer, 160, 170, 185, 255);
+            else if (i >= 4) SDL_SetRenderDrawColor(renderer, 160, 170, 185, 255);
             else SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
             SDL_RenderDebugText(renderer, 4, 4 + i * 12.0f, lines[i]);
         }

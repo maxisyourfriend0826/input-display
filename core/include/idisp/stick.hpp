@@ -31,6 +31,21 @@ inline StickUnits toUnitsLegacy(RawStick s) {
     return { axisToUnitsLegacy(s.x, false), axisToUnitsLegacy(s.y, true) };
 }
 
+// PlayStation pads send each axis as one byte, 0..255 with 128 the centre.
+// Android hands it on as (byte - 127.5) / 127.5 and SDL scales that by 32767,
+// so a centred stick would read +0.5 units. sdlAxisToByte recovers the byte
+// exactly; toUnitsFromBytes measures from 128 like the console does, one
+// unit per byte step (-128..127).
+inline int sdlAxisToByte(int raw) {
+    const double b = raw / 32767.0 * 127.5 + 127.5;
+    const int r = (int)(b < 0 ? b - 0.5 : b + 0.5);
+    return r < 0 ? 0 : r > 255 ? 255 : r;
+}
+
+inline StickUnits toUnitsFromBytes(RawStick s) {
+    return { (float)(sdlAxisToByte(s.x) - 128), (float)(128 - sdlAxisToByte(s.y)) };
+}
+
 // D-pad mode: the d-pad pushes the stick fully in that direction.
 // Right wins over left and up over down, as in v4.43.
 inline StickUnits applyDpad(StickUnits u, bool up, bool down, bool left, bool right) {
