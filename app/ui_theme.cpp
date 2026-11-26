@@ -67,7 +67,7 @@ bool pillButton(const char* id, const char* label, ImVec2 p, bool primary, bool 
 }
 float pillWidth(const char* label) { return textSize(F->pill, label).x + 30; }
 
-ImGuiContext* createContext(SDL_Window* window, SDL_Renderer* renderer, const std::string& assetsDir, Fonts& fonts) {
+ImGuiContext* createContext(SDL_Window* window, SDL_Renderer* renderer, const std::string& assetsDir, Fonts& fonts, float density) {
     ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGuiContext* ctx = ImGui::CreateContext();
     ImGui::SetCurrentContext(ctx);
@@ -81,7 +81,9 @@ ImGuiContext* createContext(SDL_Window* window, SDL_Renderer* renderer, const st
     const std::string bold = assetsDir + "fonts/MPLUSRounded1c-ExtraBold.ttf";
     auto font = [&](const std::string& path, float size) -> ImFont* {
         if (!SDL_GetPathInfo(path.c_str(), nullptr)) return nullptr;
-        return io.Fonts->AddFontFromFileTTF(path.c_str(), size, nullptr, ranges);
+        ImFontConfig cfg;
+        cfg.RasterizerDensity = density;
+        return io.Fonts->AddFontFromFileTTF(path.c_str(), size, &cfg, ranges);
     };
     fonts.body = font(medium, 15);
     fonts.small = font(medium, 13);

@@ -34,20 +34,26 @@ if(IDISP_BUILD_TESTS)
     add_test(NAME idisp_tests COMMAND idisp_tests)
 endif()
 
-# ---- app -------------------------------------------------------------------
-if(IDISP_BUILD_APP)
-    add_executable(InputDisplay
-        app/icon.rc
-        app/main.cpp
-        app/draw.cpp
-        app/overlay.cpp
-        app/text.cpp
-        app/image.cpp
-        app/settings_window.cpp
-        app/ui_theme.cpp
-        app/layout_editor.cpp
-        app/game_memory.cpp
-    )
+# ---- app ----------------------------------------------------------------------
+set(IDISP_APP_SOURCES
+    app/main.cpp
+    app/draw.cpp
+    app/overlay.cpp
+    app/text.cpp
+    app/image.cpp
+    app/settings_window.cpp
+    app/ui_theme.cpp
+    app/layout_editor.cpp
+    app/game_memory.cpp
+)
+
+if(IDISP_BUILD_APP AND ANDROID)
+    # Android: the app is libmain.so, loaded by SDL's Java activity (see android/).
+    add_library(main SHARED ${IDISP_APP_SOURCES} app/android_assets.cpp)
+    target_link_libraries(main PRIVATE idisp_core SDL3::SDL3 imgui stb_header nlohmann_json::nlohmann_json)
+    target_compile_options(main PRIVATE -Wall -Wextra)
+elseif(IDISP_BUILD_APP)
+    add_executable(InputDisplay app/icon.rc ${IDISP_APP_SOURCES})
     target_link_libraries(InputDisplay PRIVATE idisp_core SDL3::SDL3-static imgui stb_header nlohmann_json::nlohmann_json)
     set_target_properties(InputDisplay PROPERTIES WIN32_EXECUTABLE TRUE MACOSX_BUNDLE FALSE)
     if(MSVC)

@@ -13,6 +13,15 @@
 #include "layout_editor.hpp"
 #include "overlay.hpp"
 #include "settings_window.hpp"
+#ifdef __ANDROID__
+#include "android_assets.hpp"
+#endif
+
+// One window for everything (Android): a tap shows the gear and the settings
+// take over the overlay's window. Can be forced on a PC build for testing.
+#if defined(__ANDROID__) && !defined(IDISP_SINGLE_WINDOW)
+#define IDISP_SINGLE_WINDOW 1
+#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -164,6 +173,11 @@ struct App {
 
     void openEditor(int index) {
         if (index < 0 || index >= (int)allLayouts().size() || allLayouts()[index].preset) return;
+#ifdef __ANDROID__
+        // The editor is a second window, which Android doesn't have.
+        status = "The layout editor is only in the PC version for now.";
+        return;
+#endif
         if (!editor.open(assets, allLayouts()[index])) return;
         editIndex = index;
         overlay.setEditing(&editor.working());
@@ -393,7 +407,9 @@ struct App {
     }
 
     void saveSettings() {
+#ifndef __ANDROID__  // the phone app is always full screen
         SDL_GetWindowSize(window, &settings.overlayWidth, &settings.overlayHeight);
+#endif
         if (!writeFile(settingsPath, serializeSettings(settings))) SDL_Log("Could not save %s", settingsPath.c_str());
     }
 
@@ -455,9 +471,16 @@ struct App {
         if (down) latched[i] = true;  // a press shorter than a frame still shows for one frame
     }
 
+#ifdef IDISP_SINGLE_WINDOW
+    // No hover on a touch screen: a tap shows the gear for a few seconds and a
+    // tap on the gear opens the settings.
+    uint64_t gearUntilNs = 0;
+    bool hoverSettings() const { return window && SDL_GetTicksNS() < gearUntilNs && !settingsWindow.isOpen(); }
+#else
     bool hoverSettings() const {
         return window && SDL_GetMouseFocus() == window && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
     }
+#endif
 
     void drawSettingsAffordance() {
         if (!hoverSettings()) return;
@@ -495,7 +518,55 @@ struct App {
         return dx * dx + dy * dy <= outer * outer;
     }
 
+    void openSettingsWindow() {
+#ifdef IDISP_SINGLE_WINDOW
+        settingsWindow.openIn(assets, window, renderer);
+#else
+        settingsWindow.open(assets);
+#endif
+    }
+
+    void closeSettingsWindow() {
+        settingsWindow.close();
+        overlay.markDirty();
+    }
+
     void onEvent(const SDL_Event& e) {
+#ifdef __ANDROID__
+        switch (e.type) {
+        case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        case SDL_EVENT_TERMINATING:
+            // Android may stop the app at any time once it's in the background.
+            saveSettings();
+            break;
+        case SDL_EVENT_KEY_DOWN:
+            if (e.key.key == SDLK_AC_BACK) {
+                if (settingsWindow.isOpen()) closeSettingsWindow();
+                else SDL_SendAndroidBackButton();  // leave the app as usual
+                return;
+            }
+            break;
+        default:
+            break;
+        }
+#endif
+#ifdef IDISP_SINGLE_WINDOW
+        switch (e.type) {
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (!settingsWindow.isOpen() && e.button.button == SDL_BUTTON_LEFT) {
+                if (hoverSettings() && clickedSettingsAffordance(e)) {
+                    gearUntilNs = 0;
+                    openSettingsWindow();
+                } else {
+                    gearUntilNs = SDL_GetTicksNS() + 4'000'000'000ull;
+                }
+                return;
+            }
+            break;
+        default:
+            break;
+        }
+#endif
         if (editor.processEvent(e)) return;
         if (settingsWindow.processEvent(e)) return;
         switch (e.type) {
@@ -506,7 +577,7 @@ struct App {
             if (SDL_GetWindowFromEvent(&e) == window) running = false;
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            if (clickedSettingsAffordance(e)) settingsWindow.open(assets);
+            if (clickedSettingsAffordance(e)) openSettingsWindow();
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
             openPad(e.gdevice.which);
@@ -585,6 +656,10 @@ struct App {
         for (size_t i = 0; i < held.size(); ++i) in.buttons[i] = held[i] || latched[i];
         latched.fill(false);
 
+        if (settingsWindow.isOpen() && settingsWindow.embedded()) {
+            drawSettings();  // the settings take over the one window while open
+            return;
+        }
         overlay.render(settings, in);
         drawSettingsAffordance();
         SDL_RenderPresent(renderer);
@@ -669,6 +744,10 @@ struct App {
             saveSettings();
             status = "Saved " + settingsPath;
         }
+        if (r.closeRequested) {
+            saveSettings();  // on a phone, leaving the settings keeps the changes
+            closeSettingsWindow();
+        }
     }
 };
 
@@ -711,6 +790,14 @@ struct Demo {
 void setInputHints(const Settings& s) {
     // The game has focus while we run, so we must keep receiving input.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+#ifdef __ANDROID__
+    // Read controllers through Android's own input system only. SDL's direct
+    // HID driver would ask for USB permission and can send the controller
+    // commands (lights, rumble modes); this app should only ever listen, since
+    // the controller is also driving a console.
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");  // Back closes the settings
+#endif
 #ifdef _WIN32
     // OBS Game Capture hooks Direct3D 11 reliably (v4.43 also forced it).
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11");
@@ -746,14 +833,26 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--settings") == 0) openSettings = true;  // open the settings window at start
         if (std::strcmp(argv[i], "--edit-layout") == 0 && i + 1 < argc) editLayoutAtStart = std::atoi(argv[++i]);  // open a custom layout in the editor
     }
+#ifdef __ANDROID__
+    // Files live in the app's private storage; the bundled assets are copied
+    // there from the APK (see android_assets.cpp) so the code above can read
+    // them as ordinary files.
+    const char* internal = SDL_GetAndroidInternalStoragePath();
+    app.base = std::string(internal ? internal : ".") + "/";
+    if (!extractAndroidAssets(app.base + "assets/")) SDL_Log("Some bundled assets could not be unpacked");
+#else
     const char* basePath = SDL_GetBasePath();
     app.base = basePath ? basePath : "./";
+#endif
     app.assets = app.base + "assets/";
     app.settingsPath = app.base + "settings.ini";
     app.userLayoutsPath = app.base + "layouts.user.json";
 
     std::string text;
     if (readFile(app.settingsPath, text)) app.settings = parseSettings(text);
+#ifdef __ANDROID__
+    app.settings.transparentWindow = false;  // nothing behind the app to show through
+#endif
 
     setInputHints(app.settings);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -772,8 +871,14 @@ int main(int argc, char** argv) {
     }
 
     // Same title as v4.43 so existing OBS sources can find the window by name.
+#ifdef __ANDROID__
+    // Full screen; resizable so it follows the phone when it's turned.
+    const SDL_WindowFlags flags = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_RESIZABLE;
+    const bool savedSize = false;
+#else
     const SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | (app.settings.transparentWindow ? SDL_WINDOW_TRANSPARENT : 0);
     const bool savedSize = app.settings.overlayWidth > 0 && app.settings.overlayHeight > 0;
+#endif
     app.window = SDL_CreateWindow("Controller Input", savedSize ? app.settings.overlayWidth : layouts.width,
                                   savedSize ? app.settings.overlayHeight : layouts.height, flags);
     if (app.window) SDL_SetWindowMinimumSize(app.window, layouts.width / 4, layouts.height / 4);
@@ -799,7 +904,7 @@ int main(int argc, char** argv) {
     app.rebuildGameRule();
     Demo demo;
     if (demoMode) demo.start();
-    if (openSettings) app.settingsWindow.open(app.assets);
+    if (openSettings) app.openSettingsWindow();
     if (editLayoutAtStart >= 0) app.openEditor(editLayoutAtStart);
     app.openFirstPad();
 

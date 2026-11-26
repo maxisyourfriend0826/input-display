@@ -34,8 +34,10 @@ bool pillButton(const char* id, const char* label, ImVec2 p, bool primary, bool 
 float pillWidth(const char* label);
 
 // Creates an ImGui context for a window with the shared fonts and style.
-// Leaves the previous context current.
-ImGuiContext* createContext(SDL_Window* window, SDL_Renderer* renderer, const std::string& assetsDir, Fonts& fonts);
+// Leaves the previous context current. density: font pixels per UI pixel, for
+// a UI drawn scaled up (glyphs are rasterized sharp at that scale).
+ImGuiContext* createContext(SDL_Window* window, SDL_Renderer* renderer, const std::string& assetsDir, Fonts& fonts,
+                            float density = 1.0f);
 void destroyContext(ImGuiContext*& ctx);
 
 } // namespace ui

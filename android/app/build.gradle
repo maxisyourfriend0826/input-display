@@ -1,0 +1,150 @@
+import java.security.MessageDigest
+
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = file('../..')
+
+// ---- SDL ----------------------------------------------------------------------
+// The same pinned SDL release as cmake/Dependencies.cmake. Its Java glue
+// (org.libsdl.app) is compiled into the APK, and CMake is pointed at the same
+// extracted source so it isn't downloaded twice. Nothing is vendored.
+def sdlVersion = '3.2.24'
+def sdlSha256 = '81cc0fc17e5bf2c1754eeca9af9c47a76789ac5efdd165b3b91cbbe4b90bfb76'
+def sdlUrl = "https://github.com/libsdl-org/SDL/releases/download/release-${sdlVersion}/SDL3-${sdlVersion}.tar.gz"
+def sdlWork = layout.buildDirectory.dir('sdl').get().asFile
+def sdlSource = new File(sdlWork, "SDL3-${sdlVersion}")
+
+def ensureSdl = {
+    if (new File(sdlSource, 'CMakeLists.txt').exists()) return
+    sdlWork.mkdirs()
+    def archive = new File(sdlWork, "SDL3-${sdlVersion}.tar.gz")
+    if (!archive.exists()) {
+        logger.lifecycle("Downloading ${sdlUrl}")
+        new URL(sdlUrl).withInputStream { i -> archive.withOutputStream { o -> o << i } }
+    }
+    def digest = MessageDigest.getInstance('SHA-256')
+    archive.eachByte(1 << 16) { buf, n -> digest.update(buf, 0, n) }
+    def actual = digest.digest().encodeHex().toString()
+    if (actual != sdlSha256) {
+        archive.delete()
+        throw new GradleException("SDL archive hash mismatch: ${actual}")
+    }
+    copy {
+        from tarTree(resources.gzip(archive))
+        into sdlWork
+    }
+}
+ensureSdl()
+
+// ---- assets -------------------------------------------------------------------
+// The repo's assets/ folder goes into the APK under bundle/ (a name that can't
+// clash with files in the app's storage, which SDL checks first for relative
+// paths), with a manifest the app uses to copy it into its private storage.
+def apkAssets = layout.buildDirectory.dir('generated/apkassets').get().asFile
+
+def prepareAssets = tasks.register('prepareApkAssets') {
+    def src = new File(repoRoot, 'assets')
+    inputs.dir(src)
+    outputs.dir(apkAssets)
+    doLast {
+        project.delete(apkAssets)
+        project.copy {
+            from src
+            into new File(apkAssets, 'bundle')
+        }
+        def lines = ["# build ${System.currentTimeMillis()}"]
+        def base = src.toPath()
+        fileTree(src).files.collect { base.relativize(it.toPath()).toString().replace('\\', '/') }.sort().each { rel ->
+            lines << rel
+        }
+        new File(apkAssets, 'bundle/manifest.txt').text = lines.join('\n') + '\n'
+    }
+}
+
+// ---- app ----------------------------------------------------------------------
+android {
+    namespace 'com.gensinputdisplay.app'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'com.gensinputdisplay.app'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '5.0-android.1'
+
+        ndk {
+            abiFilters 'arm64-v8a'  // every current Android phone, Pixels included
+        }
+        externalNativeBuild {
+            cmake {
+                def args = [
+                    '-DIDISP_BUILD_APP=ON',
+                    '-DIDISP_BUILD_TESTS=OFF',
+                    "-DFETCHCONTENT_SOURCE_DIR_SDL3=${sdlSource.absolutePath}",
+                    '-DANDROID_STL=c++_shared',
+                ]
+                // Extra CMake arguments, e.g. local FETCHCONTENT_SOURCE_DIR_* copies
+                // when the build machine can't download them.
+                def extra = System.getenv('IDISP_CMAKE_ARGS')
+                if (extra) args.addAll(extra.trim().split(/\s+/))
+                arguments(*args)
+                targets 'main'
+            }
+        }
+    }
+
+    // One fixed key, so a new APK installs over the old one and keeps settings.
+    signingConfigs {
+        release {
+            storeFile file('../keystore/gens-input-display.jks')
+            storePassword System.getenv('IDISP_KEYSTORE_PASSWORD') ?: 'gensinputdisplay'
+            keyAlias 'gens-input-display'
+            keyPassword System.getenv('IDISP_KEYSTORE_PASSWORD') ?: 'gensinputdisplay'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+        debug {
+            signingConfig signingConfigs.release
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('../../CMakeLists.txt')
+            version '3.31.6'
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += new File(sdlSource, 'android-project/app/src/main/java')
+            assets.srcDirs = [apkAssets]
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false  // sideloaded app; skips downloading lint's toolchain
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}
+
+tasks.named('preBuild') { dependsOn prepareAssets }

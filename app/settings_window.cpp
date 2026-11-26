@@ -377,13 +377,36 @@ bool SettingsWindow::open(const std::string& assetsDir) {
     return true;
 }
 
+bool SettingsWindow::openIn(const std::string& assetsDir, SDL_Window* host, SDL_Renderer* hostRenderer) {
+    if (window_) return true;
+    if (!host || !hostRenderer) return false;
+    window_ = host;
+    renderer_ = hostRenderer;
+    embedded_ = true;
+    touchScrolling_ = false;
+    assets_ = assetsDir;
+    // Phone screens are dense: draw the UI larger, as if the window were at
+    // least ~520 UI pixels on its short side, and at most the display scale.
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+    const float display = std::max(1.0f, SDL_GetWindowDisplayScale(window_));
+    uiScale_ = std::clamp(std::min(display, std::min(pw, ph) / 520.0f), 1.0f, 4.0f);
+    ctx_ = ui::createContext(window_, renderer_, assets_, fonts_, uiScale_);
+    // Bigger scrollbar: on a touch screen it doubles as a scroll handle.
+    ImGui::GetStyle().ScrollbarSize = 22;
+    return true;
+}
+
 void SettingsWindow::close() {
     if (!window_) return;
     freeThumbs();
     ui::destroyContext(ctx_);
     fonts_ = {};
-    SDL_DestroyRenderer(renderer_);
-    SDL_DestroyWindow(window_);
+    if (!embedded_) {
+        SDL_DestroyRenderer(renderer_);
+        SDL_DestroyWindow(window_);
+    }
+    embedded_ = false;
     renderer_ = nullptr;
     window_ = nullptr;
 }
@@ -391,10 +414,24 @@ void SettingsWindow::close() {
 bool SettingsWindow::processEvent(const SDL_Event& e) {
     if (!window_ || SDL_GetWindowFromEvent(&e) != window_) return false;
     if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+        if (embedded_) return false;  // the host window is closing: let the app handle it
         close();
         return true;
     }
     ImGui::SetCurrentContext(ctx_);
+    if (embedded_ && uiScale_ != 1) {
+        // The UI is laid out in UI pixels; pointer positions arrive in window pixels.
+        SDL_Event c = e;
+        const float k = 1.0f / uiScale_;
+        switch (c.type) {
+        case SDL_EVENT_MOUSE_MOTION: c.motion.x *= k; c.motion.y *= k; break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: c.button.x *= k; c.button.y *= k; break;
+        default: break;
+        }
+        ImGui_ImplSDL3_ProcessEvent(&c);
+        return true;
+    }
     ImGui_ImplSDL3_ProcessEvent(&e);
     return true;
 }
@@ -535,6 +572,18 @@ SettingsUiResult SettingsWindow::frame(Settings& s, idisp::Profile& /*profile*/,
     loadThumbs(in);
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+    if (embedded_) {
+        // Laid out in UI pixels; the renderer scales them up (see the end).
+        int pw = 0, ph = 0;
+        SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(pw / uiScale_, ph / uiScale_);
+        io.DisplayFramebufferScale = ImVec2(1, 1);
+        // Reset what the overlay may have left on the shared renderer.
+        SDL_SetRenderTarget(renderer_, nullptr);
+        SDL_SetRenderViewport(renderer_, nullptr);
+        SDL_SetRenderClipRect(renderer_, nullptr);
+    }
     ImGui::NewFrame();
 
     ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -557,6 +606,24 @@ SettingsUiResult SettingsWindow::frame(Settings& s, idisp::Profile& /*profile*/,
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 12));
     ImGui::BeginChild("##body", ImVec2(0, ImGui::GetContentRegionAvail().y - footH), ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
+    if (embedded_) {
+        // Touch: drag the body up or down to scroll. Once a drag has moved a
+        // little, the press is dropped so the control under it doesn't click.
+        ImGuiIO& io = ImGui::GetIO();
+        if (!io.MouseDown[0]) {
+            touchScrolling_ = false;
+        } else if (touchScrolling_) {
+            ImGui::SetScrollY(ImGui::GetScrollY() - io.MouseDelta.y);
+        } else if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                   std::fabs(io.MouseClickedPos[0].y - io.MousePos.y) > 12 &&
+                   std::fabs(io.MouseClickedPos[0].y - io.MousePos.y) > std::fabs(io.MouseClickedPos[0].x - io.MousePos.x)) {
+            // Sliders are dragged sideways, so a mostly vertical drag is a scroll.
+            if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+                touchScrolling_ = true;
+                ImGui::ClearActiveID();
+            }
+        }
+    }
 
     // ---- Display studio ----
     if (panelBegin("display", "Display studio", "overlay, skin, layout, window", openDisplay_)) {
@@ -792,13 +859,20 @@ SettingsUiResult SettingsWindow::frame(Settings& s, idisp::Profile& /*profile*/,
         dl()->AddRectFilled(o, ImVec2(o.x + w, o.y + footH), rgb(kPanel));
         dl()->AddLine(o, ImVec2(o.x + w, o.y), rgb(kLine));
         const char* save = "Save settings";
-        const float bx = o.x + w - 16 - pillWidth(save);
+        const char* done = "Done";
+        const float bx = o.x + w - 16 - pillWidth(save) - (embedded_ ? 8 + pillWidth(done) : 0);
         const std::string msg = in.status.empty() ? "Changes show on the overlay as you make them." : in.status;
         dl()->PushClipRect(ImVec2(o.x, o.y), ImVec2(bx - 12, o.y + footH), true);
         text(F->small, ImVec2(o.x + 16, o.y + (footH - F->small->FontSize) * 0.5f - 1), kMuted, msg.c_str());
         dl()->PopClipRect();
-        if (pillButton("##save", save, ImVec2(bx, o.y + (footH - 32) * 0.5f), true)) res.saveSettings = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Settings also save when you quit");
+        if (embedded_) {
+            if (pillButton("##save", save, ImVec2(bx, o.y + (footH - 32) * 0.5f), false)) res.saveSettings = true;
+            if (pillButton("##done", done, ImVec2(o.x + w - 16 - pillWidth(done), o.y + (footH - 32) * 0.5f), true))
+                res.closeRequested = true;
+        } else {
+            if (pillButton("##save", save, ImVec2(bx, o.y + (footH - 32) * 0.5f), true)) res.saveSettings = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Settings also save when you quit");
+        }
     }
 
     if (changed) {
@@ -809,8 +883,11 @@ SettingsUiResult SettingsWindow::frame(Settings& s, idisp::Profile& /*profile*/,
     ImGui::End();
     ImGui::Render();
     SDL_SetRenderDrawColor(renderer_, 0xE9, 0xF0, 0xF7, 255);
+    SDL_SetRenderScale(renderer_, 1.0f, 1.0f);
     SDL_RenderClear(renderer_);
+    if (embedded_) SDL_SetRenderScale(renderer_, uiScale_, uiScale_);  // UI pixels to window pixels
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
+    SDL_SetRenderScale(renderer_, 1.0f, 1.0f);
     SDL_RenderPresent(renderer_);
     return res;
 }

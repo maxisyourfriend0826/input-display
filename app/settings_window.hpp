@@ -59,13 +59,18 @@ struct SettingsUiResult {
     int editLayout = -1;            // open this custom layout in the editor
     int duplicateLayout = -1;       // copy this layout to a new custom one and edit it
     int deleteLayout = -1;          // delete this custom layout
+    bool closeRequested = false;    // "Done" (embedded mode only): go back to the overlay
 };
 
 class SettingsWindow {
 public:
     bool open(const std::string& assetsDir);
+    // Embedded mode (Android, which has one window): the settings take over an
+    // existing window and renderer while open instead of opening their own.
+    bool openIn(const std::string& assetsDir, SDL_Window* host, SDL_Renderer* hostRenderer);
     void close();
     bool isOpen() const { return window_ != nullptr; }
+    bool embedded() const { return embedded_; }
     // Returns true if the event belonged to this window.
     bool processEvent(const SDL_Event& e);
     SettingsUiResult frame(idisp::Settings& s, idisp::Profile& profile, const SettingsUiInput& in);
@@ -80,6 +85,9 @@ private:
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
     ImGuiContext* ctx_ = nullptr;
+    bool embedded_ = false;
+    float uiScale_ = 1;  // embedded: physical pixels per UI pixel (high-density phone screens)
+    bool touchScrolling_ = false;
     std::string assets_;
     Fonts fonts_;
     // Skin thumbnails, loaded into this window's renderer: Y, X, B, A per set.
