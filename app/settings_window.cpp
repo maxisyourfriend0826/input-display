@@ -798,6 +798,7 @@ SettingsUiResult SettingsWindow::frame(Settings& s, idisp::Profile& /*profile*/,
                                  fmt("%.3f\xE2\x80\x93%.3f", s.gameRingMin, s.gameRingMax);
     if (panelBegin("mspeed", "M-speed", mSummary, openMSpeed_)) {
         changed |= rowToggle("light", "Light up the overlay", nullptr, s.showRuleIndicator);
+        changed |= rowToggle("measure", "Show stick measurements on the overlay", nullptr, s.showMeasureReadout);
         note(fmt("Lights when the game value is %.3f\xE2\x80\x93%.3f from centre, after the %.3f per-axis deadzone. "
                  "Glow colors are in Display studio.", s.gameRingMin, s.gameRingMax, s.gameDeadzone));
         if (disclosure("adv", "Advanced: deadzone and ring", openAdvanced_)) {

@@ -509,6 +509,42 @@ struct App {
                                  (SDL_GetTicks() % 12000) * 360.0 / 12000.0, nullptr, SDL_FLIP_NONE);
     }
 
+    // Large live numbers for measuring where the game reacts. The "byte" is the
+    // controller's own 0-255 value (what a PS4/PS5 pad sends; 128 is centre),
+    // worked back from SDL's value, which on Android is (byte - 127.5) / 127.5.
+    void drawMeasureReadout(bool lit) {
+        SDL_SetRenderTarget(renderer, nullptr);
+        SDL_SetRenderViewport(renderer, nullptr);
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(window, &w, &h);
+        const double vx = padRaw.x / 32767.0, vy = -padRaw.y / 32767.0;  // right and up positive
+        const int bx = (int)std::lround(padRaw.x / 32767.0 * 127.5 + 127.5);
+        const int by = (int)std::lround(padRaw.y / 32767.0 * 127.5 + 127.5);
+        const StickUnits g = padInGame(units);
+        char lines[5][64];
+        std::snprintf(lines[0], sizeof lines[0], "X  byte %3d   %+.3f", bx, vx);
+        std::snprintf(lines[1], sizeof lines[1], "Y  byte %3d   %+.3f", by, vy);
+        std::snprintf(lines[2], sizeof lines[2], "dist %.3f   game %.3f", std::hypot(vx, vy), std::hypot(g.x, g.y) / 128.0);
+        std::snprintf(lines[3], sizeof lines[3], "M (predicted): %s", lit ? "LIT" : "off");
+        std::snprintf(lines[4], sizeof lines[4], "dz %.3f  ring %.3f-%.3f", settings.gameDeadzone,
+                      std::min(settings.gameRingMin, settings.gameRingMax), std::max(settings.gameRingMin, settings.gameRingMax));
+        const int cols = 28;
+        const float scale = std::max(1.0f, std::floor(std::min(w * 0.5f / (cols * 8), h * 0.45f / (5 * 12))));
+        SDL_SetRenderScale(renderer, 1, 1);
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 190);
+        const SDL_FRect box{ 0, 0, (cols * 8 + 8) * scale, (5 * 12 + 6) * scale };
+        SDL_RenderFillRect(renderer, &box);
+        SDL_SetRenderScale(renderer, scale, scale);
+        for (int i = 0; i < 5; ++i) {
+            if (i == 3 && lit) SDL_SetRenderDrawColor(renderer, 255, 80, 60, 255);
+            else if (i == 4) SDL_SetRenderDrawColor(renderer, 160, 170, 185, 255);
+            else SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_RenderDebugText(renderer, 4, 4 + i * 12.0f, lines[i]);
+        }
+        SDL_SetRenderScale(renderer, 1, 1);
+    }
+
     bool clickedSettingsAffordance(const SDL_Event& e) const {
         if (e.type != SDL_EVENT_MOUSE_BUTTON_DOWN || e.button.button != SDL_BUTTON_LEFT || SDL_GetWindowFromEvent(&e) != window || !hoverSettings()) return false;
         int w = 0, h = 0;
@@ -661,6 +697,7 @@ struct App {
             return;
         }
         overlay.render(settings, in);
+        if (settings.showMeasureReadout) drawMeasureReadout(in.ruleLit);
         drawSettingsAffordance();
         SDL_RenderPresent(renderer);
 

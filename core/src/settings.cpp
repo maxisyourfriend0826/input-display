@@ -11,6 +11,7 @@ const std::vector<Field>& settingsSchema() {
     using S = Settings;
     static const std::vector<Field> fields = {
         { "showCoordinatesSwitch", "Show coordinates", "Display", &S::showCoordinates },
+        { "measureReadout", "Show stick measurements", "Display", &S::showMeasureReadout },
         { "showSourceNote", "Show the game-not-found note", "Display", &S::showSourceNote },
         { "showMSpeedSwitch", "Rule light mode", "Display", &S::showRuleIndicator },
         { "dPadSwitch", "D-pad moves stick", "Display", &S::dpadMovesStick },

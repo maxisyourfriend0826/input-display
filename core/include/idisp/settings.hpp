@@ -19,6 +19,7 @@ struct Settings {
     bool showCoordinates = false;
     bool showSourceNote = false;     // draw a source note when the game value is unavailable
     bool showRuleIndicator = false;  // "M-speed light mode"
+    bool showMeasureReadout = false; // large live stick numbers on the overlay, for measuring
     bool dpadMovesStick = false;
     bool staticButtonOverlay = false;
     int staticButtonOpacity = 27;
